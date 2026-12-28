@@ -1,0 +1,70 @@
+#!/bin/sh
+
+# HI3518EV200 doorbell: Hi1131C (Fn-Link 3131A-S) on SDIO1, powered by an MCU
+# on UART2 that the driver talks to itself.
+if [ "$1" = "hi1131-hi3518ev200-mcu" ]; then
+	# The kernel hangs for good on an oops by default (PANIC_ON_OOPS with no
+	# timeout). Let the camera survive one, and restart after a real panic.
+	echo 0 > /proc/sys/kernel/panic_on_oops
+	echo 10 > /proc/sys/kernel/panic
+
+	# The chip has no address of its own, and the driver invents another one at
+	# every load. Make one up once and keep it. That is done before the driver
+	# loads, and in a file: an untested driver could take the camera down in
+	# the middle of a write to the U-Boot environment.
+	mac=$(fw_printenv -n wlanmac 2>/dev/null)
+	[ -n "$mac" ] || read -r mac 2>/dev/null < /etc/wlanmac
+	if [ -z "$mac" ]; then
+		# This early /dev/urandom may be barely seeded: mix in what differs
+		# between cameras and boots.
+		mac=$({ head -c 16 /dev/urandom; cat /proc/interrupts /proc/uptime
+			fw_printenv -n ethaddr; } 2>/dev/null | md5sum |
+			sed 's/^\(..\)\(..\)\(..\)\(..\)\(..\).*$/02:\1:\2:\3:\4:\5/')
+		{ echo "$mac" > /etc/wlanmac.new && mv /etc/wlanmac.new /etc/wlanmac; } 2>/dev/null ||
+			echo "hi1131: cannot write /etc/wlanmac, the address changes at every boot"
+		sync
+	fi
+
+	# A driver that takes the camera down would do so at every boot. Count the
+	# loads the camera did not outlive by 120 s, and stop after three. It also
+	# counts when boot is still stuck in this network step by then, which a
+	# running dropbear (S50) rules out. A network restart with the driver
+	# loaded is not a load.
+	TRIES=/etc/hi1131.tries
+	if [ ! -d /sys/module/hi1131_wifi ]; then
+		tries=
+		read -r tries 2>/dev/null < $TRIES
+		case "$tries" in
+			'' | *[!0-9]*) tries=0 ;;
+		esac
+		if [ "$tries" -ge 3 ]; then
+			msg="hi1131: Wi-Fi is off, the camera went down or hung within 120 s of loading its driver $tries times. To retry: rm $TRIES; reboot"
+			echo "$msg"
+			logger -t wireless "$msg"
+			exit 1
+		fi
+		{ echo $((tries + 1)) > $TRIES.new && mv $TRIES.new $TRIES; } 2>/dev/null ||
+			echo "hi1131: cannot write $TRIES, no protection against a crash loop"
+		sync
+		(
+			trap '' HUP
+			sleep 120
+			pidof dropbear >/dev/null || exit 0
+			rm -f $TRIES
+			sync
+		) </dev/null >/dev/null 2>&1 &
+	fi
+
+	modprobe hi1131_wifi || exit 1
+	i=0
+	while [ ! -e /sys/class/net/wlan0 ] && [ $i -lt 10 ]; do
+		sleep 1
+		i=$((i + 1))
+	done
+	[ -e /sys/class/net/wlan0 ] || exit 1
+
+	ip link set dev wlan0 address "$mac"
+	exit 0
+fi
+
+exit 1

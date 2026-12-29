@@ -1,0 +1,19 @@
+#!/bin/sh
+
+# UART2, to the MCU that powers the Wi-Fi chip. The Hi1131 driver muxes these
+# pads itself, but a boot that has to detect the sensor (no `sensor` variable)
+# gives them to the parallel sensor port in S70vendor.
+case "$1" in
+	start)
+		devmem 0x200f0088 32 0x4 # UART2_RXD
+		devmem 0x200f0094 32 0x4 # UART2_TXD
+		;;
+
+	stop)
+		;;
+
+	*)
+		echo "Usage: $0 {start}"
+		exit 1
+		;;
+esac
